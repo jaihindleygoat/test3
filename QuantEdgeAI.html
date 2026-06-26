@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantEdge AI — Institutional Quant Research Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #05080F; overflow: hidden; font-family: system-ui, sans-serif; }
+    #root { height: 100%; display: flex; flex-direction: column; }
+    ::-webkit-scrollbar { width: 3px; height: 3px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #1A2535; border-radius: 2px; }
+    @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.35;} }
+    @keyframes dotBounce { 0%,60%,100%{transform:translateY(0);} 30%{transform:translateY(-7px);} }
+    @keyframes slideUp { from{opacity:0;transform:translateY(8px);} to{opacity:1;transform:translateY(0);} }
+    .hrow:hover { background: rgba(255,255,255,0.025) !important; }
+    .tbtn { background: transparent; border: none; cursor: pointer; color: inherit; font-family: inherit; }
+    .tbtn:hover { opacity: 0.8; }
+    input:focus { outline: none; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useMemo, useRef, useCallback } = React;
+const {
+  ComposedChart, Area, Bar, Line, XAxis, YAxis, Tooltip,
+  ResponsiveContainer, CartesianGrid, ReferenceLine, Cell
+} = Recharts;
+
+// ─── Design Tokens ─────────────────────────────────────────────────────────────
+const T = {
+  bg0:"#05080F", bg1:"#080C18", bg2:"#0C1122", bg3:"#101829",
+  border:"#192435", borderHi:"#1E3050",
+  cyan:"#00C8E0", cyanFade:"rgba(0,200,224,0.10)",
+  green:"#00D68F", greenFade:"rgba(0,214,143,0.08)", greenDim:"#0A4A32",
+  red:"#FF4060", redFade:"rgba(255,64,96,0.08)", redDim:"#4A0A1A",
+  amber:"#F0A830", amberFade:"rgba(240,168,48,0.10)",
+  purple:"#A855F7", purpleFade:"rgba(168,85,247,0.10)",
+  t1:"#C8D4E0", t2:"#6A80A0", t3:"#303E52",
+  mono:'"JetBrains Mono","Fira Code","Courier New",monospace',
+  sans:"system-ui,-apple-system,'Segoe UI',sans-serif",
+};
+
+// ─── Seeded RNG ────────────────────────────────────────────────────────────────
+const makeRng = (seed) => {
+  let s = seed;
+  return () => { s = (s * 16807) % 2147483647; return (s-1)/2147483646; };
+};
+
+// ─── 90-day price data ─────────────────────────────────────────────────────────
+const buildPriceData = () => {
+  const rng = makeRng(73421);
+  let price=188.92, ema50=185.0;
+  const alpha=2/51, win=[];
+  const labels=[], d=new Date("2024-09-01");
+  while(labels.length<90){
+    d.setDate(d.getDate()+1);
+    if(d.getDay()===0||d.getDay()===6) continue;
+    labels.push(d.toLocaleDateString("en-US",{month:"short",day:"numeric"}));
+  }
+  return labels.map(date=>{
+    const drift=(rng()-0.465)*4.1;
+    price=Math.max(155,price+drift);
+    const open=price+(rng()-0.5)*1.9;
+    const high=Math.max(price,open)+rng()*2.8;
+    const low=Math.min(price,open)-rng()*2.8;
+    const volume=Math.floor(30e6+rng()*60e6);
+    ema50=ema50*(1-alpha)+price*alpha;
+    win.push(price); if(win.length>20) win.shift();
+    const sma20=win.length===20?win.reduce((a,b)=>a+b,0)/20:null;
+    return {
+      date,
+      open:+open.toFixed(2), high:+high.toFixed(2),
+      low:+low.toFixed(2),   close:+price.toFixed(2),
+      volume, ema50:+ema50.toFixed(2),
+      sma20:sma20?+sma20.toFixed(2):null
+    };
+  });
+};
+
+const PRICE_DATA=buildPriceData();
+const LAST=PRICE_DATA[PRICE_DATA.length-1];
+const PREV_CLOSE=PRICE_DATA[PRICE_DATA.length-2].close;
+const CHNG=+(LAST.close-PREV_CLOSE).toFixed(2);
+const CHNG_PCT=+((CHNG/PREV_CLOSE)*100).toFixed(2);
+const fmtVol=v=>v>=1e6?`${(v/1e6).toFixed(1)}M`:`${(v/1e3).toFixed(0)}K`;
+
+// ─── Static data ───────────────────────────────────────────────────────────────
+const WATCHLIST=[
+  {sym:"AAPL",price:LAST.close,chng:CHNG,pct:CHNG_PCT,score:73},
+  {sym:"NVDA",price:487.32,chng:12.45,pct:2.62,score:88},
+  {sym:"MSFT",price:423.15,chng:-2.10,pct:-0.49,score:61},
+  {sym:"TSLA",price:248.90,chng:-8.34,pct:-3.24,score:34},
+  {sym:"SPY", price:512.40,chng:1.82, pct:0.36, score:58},
+  {sym:"QQQ", price:448.75,chng:3.21, pct:0.72, score:64},
+  {sym:"AMZN",price:198.42,chng:4.12, pct:2.12, score:71},
+  {sym:"META",price:548.23,chng:9.80, pct:1.82, score:79},
+];
+const SCANNER=[
+  {sym:"SMCI",move:"+8.4%",tag:"🟢 Unusual call flow"},
+  {sym:"PLTR",move:"+5.2%",tag:"🟡 IV squeeze setup"},
+  {sym:"ARM", move:"-4.1%",tag:"🔴 Bearish divergence"},
+  {sym:"COIN",move:"+6.8%",tag:"🟢 Breakout confirmed"},
+  {sym:"MSTR",move:"+11.2%",tag:"🟢 Gamma squeeze"},
+];
+const INDICATORS=[
+  {name:"RSI(14)",  value:"64.2",  sig:"bull",   str:64,ctx:"Approaching OB"},
+  {name:"MACD",     value:"+2.34", sig:"bull",   str:78,ctx:"Bullish crossover"},
+  {name:"Stoch RSI",value:"0.78",  sig:"bull",   str:71,ctx:"High momentum"},
+  {name:"ADX(14)",  value:"28.4",  sig:"neutral",str:55,ctx:"Moderate trend"},
+  {name:"OBV Δ",    value:"+4.2M", sig:"bull",   str:68,ctx:"Accumulation"},
+  {name:"VWAP Dev", value:"+0.8%", sig:"bull",   str:60,ctx:"Above VWAP"},
+  {name:"ATR(14)",  value:"$3.42", sig:"neutral",str:50,ctx:"Normal vol"},
+  {name:"BB %B",    value:"0.72",  sig:"bull",   str:72,ctx:"Upper band bias"},
+];
+const SCORE_BREAKDOWN=[
+  {factor:"Trend",       weight:25,score:78,emoji:"📈"},
+  {factor:"Momentum",    weight:20,score:68,emoji:"⚡"},
+  {factor:"Volume",      weight:15,score:72,emoji:"📊"},
+  {factor:"Volatility",  weight:15,score:61,emoji:"🌊"},
+  {factor:"Options Flow",weight:15,score:80,emoji:"🎯"},
+  {factor:"Sentiment",   weight:10,score:65,emoji:"🧠"},
+];
+const OPTIONS_DATA=[
+  {strike:180,type:"Put", oi:"142.3K",vol:"28.4K",iv:"24.8%",delta:-0.18,gex:"-$42M", tag:"GEX Floor"},
+  {strike:185,type:"Put", oi:"89.4K", vol:"18.2K",iv:"23.4%",delta:-0.28,gex:"-$18M", tag:""},
+  {strike:190,type:"Call",oi:"201.2K",vol:"45.8K",iv:"22.1%",delta:0.52, gex:"+$68M", tag:"Max Pain"},
+  {strike:195,type:"Call",oi:"156.7K",vol:"32.1K",iv:"23.8%",delta:0.34, gex:"+$52M", tag:"GEX Wall"},
+  {strike:200,type:"Call",oi:"312.5K",vol:"78.9K",iv:"25.2%",delta:0.21, gex:"+$180M",tag:"Gamma Wall"},
+];
+const RISK_DATA={
+  "Position Size":"2.4%","Max Risk $":"$1,248",
+  "Stop Level":"$183.20","TP Level 1":"$193.50",
+  "TP Level 2":"$198.75","Risk/Reward":"2.8:1",
+  "Exp. Value":"+$847","Sharpe Est.":"1.42",
+  "Sortino Est.":"2.18","P(Ruin)":"0.8%",
+};
+const SIGNALS=[
+  {time:"14:32",type:"bull",   text:"EMA50 golden cross confirmed on daily timeframe"},
+  {time:"13:45",type:"bull",   text:"Unusual call activity at $200 strike (+340% vs 30d avg)"},
+  {time:"12:18",type:"neutral",text:"VWAP reclaim — institutional bid zone active at $188.40"},
+  {time:"11:04",type:"bull",   text:"Dealer gamma flip above $190 — mechanical bid support"},
+  {time:"10:02",type:"bear",   text:"RSI approaching overbought on 4H — potential exhaustion"},
+];
+const SENTIMENT={
+  overall:68,fearGreed:72,instSentiment:"ACCUMULATE",
+  breakdown:[
+    {src:"News",score:71},{src:"Earnings",score:82},
+    {src:"Analysts",score:65},{src:"Social",score:58},{src:"Macro",score:61},
+  ]
+};
+
+// ─── Quant Score Gauge ─────────────────────────────────────────────────────────
+function QGauge({score}){
+  const pol=(cx,cy,r,deg)=>({
+    x:cx+r*Math.cos(((deg-90)*Math.PI)/180),
+    y:cy+r*Math.sin(((deg-90)*Math.PI)/180)
+  });
+  const arc=(cx,cy,r,s,e)=>{
+    const sp=pol(cx,cy,r,s),ep=pol(cx,cy,r,e);
+    return `M ${sp.x.toFixed(2)} ${sp.y.toFixed(2)} A ${r} ${r} 0 ${e-s>180?1:0} 1 ${ep.x.toFixed(2)} ${ep.y.toFixed(2)}`;
+  };
+  const START=225,SWEEP=270;
+  const endDeg=START+(score/100)*SWEEP;
+  const color=score>=61?T.green:score>=41?T.amber:T.red;
+  const label=score>=81?"STRONG BULL":score>=61?"BULLISH":score>=41?"NEUTRAL":score>=21?"BEARISH":"STRONG BEAR";
+  return (
+    <svg width={168} height={168} viewBox="0 0 168 168" style={{overflow:"visible"}}>
+      <defs>
+        <filter id="glow">
+          <feGaussianBlur stdDeviation="3" result="blur"/>
+          <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+      {[0,25,50,75,100].map(pct=>{
+        const deg=START+(pct/100)*SWEEP;
+        const inn=pol(84,84,50,deg),out=pol(84,84,60,deg);
+        return <line key={pct} x1={inn.x} y1={inn.y} x2={out.x} y2={out.y} stroke={T.border} strokeWidth={1.5}/>;
+      })}
+      <path d={arc(84,84,56,START,START+SWEEP)} fill="none" stroke={T.border} strokeWidth={8} strokeLinecap="round"/>
+      <path d={arc(84,84,56,START,endDeg)} fill="none" stroke={color} strokeWidth={8} strokeLinecap="round" filter="url(#glow)"/>
+      <circle cx={84} cy={84} r={44} fill="none" stroke={color} strokeWidth={0.5} opacity={0.25}/>
+      <text x={84} y={79} textAnchor="middle" fill={color} fontSize={34} fontWeight={700} fontFamily={T.mono}
+        style={{filter:`drop-shadow(0 0 8px ${color})`}}>{score}</text>
+      <text x={84} y={97} textAnchor="middle" fill={T.t2} fontSize={9} fontFamily={T.sans} letterSpacing={2}>{label}</text>
+      <text x={84} y={112} textAnchor="middle" fill={T.t3} fontSize={8} fontFamily={T.sans} letterSpacing={1}>QUANT SCORE</text>
+    </svg>
+  );
+}
+
+// ─── Probability bar ───────────────────────────────────────────────────────────
+function ProbBar({label,pct,color}){
+  return (
+    <div style={{marginBottom:8}}>
+      <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
+        <span style={{fontSize:9,color:T.t2,fontFamily:T.sans,letterSpacing:1}}>{label}</span>
+        <span style={{fontSize:11,color,fontFamily:T.mono,fontWeight:600}}>{pct}%</span>
+      </div>
+      <div style={{height:4,background:T.border,borderRadius:2,overflow:"hidden"}}>
+        <div style={{height:"100%",width:`${pct}%`,background:color,borderRadius:2,boxShadow:`0 0 8px ${color}`}}/>
+      </div>
+    </div>
+  );
+}
+
+// ─── Chart Tooltip ─────────────────────────────────────────────────────────────
+function ChartTip({active,payload,label}){
+  if(!active||!payload?.length) return null;
+  const d=payload[0]?.payload;
+  return (
+    <div style={{background:T.bg3,border:`1px solid ${T.borderHi}`,padding:"8px 12px",
+      borderRadius:4,fontSize:11,fontFamily:T.mono,minWidth:140}}>
+      <div style={{color:T.t2,marginBottom:5,fontSize:10}}>{label}</div>
+      <div style={{color:T.t3,fontSize:9,marginBottom:4}}>
+        O: <span style={{color:T.t1}}>${d?.open}</span>
+        {"  "}H: <span style={{color:T.green}}>${d?.high}</span>
+        {"  "}L: <span style={{color:T.red}}>${d?.low}</span>
+      </div>
+      {payload.filter(p=>p.name!=="volume").map(p=>(
+        <div key={p.name} style={{color:p.color,marginBottom:2,fontSize:10}}>
+          {p.name}: <span style={{color:T.t1}}>${p.value?.toFixed(2)}</span>
+        </div>
+      ))}
+      <div style={{color:T.t3,fontSize:9,marginTop:4}}>Vol: {fmtVol(d?.volume)}</div>
+    </div>
+  );
+}
+
+// ─── Section Header ────────────────────────────────────────────────────────────
+function SHeader({label,right}){
+  return (
+    <div style={{padding:"7px 12px",borderBottom:`1px solid ${T.border}`,
+      display:"flex",justifyContent:"space-between",alignItems:"center",flexShrink:0}}>
+      <span style={{fontSize:9,color:T.t3,textTransform:"uppercase",letterSpacing:2}}>{label}</span>
+      {right&&<span style={{fontSize:9,color:T.cyan}}>{right}</span>}
+    </div>
+  );
+}
+
+// ─── Main App ──────────────────────────────────────────────────────────────────
+function QuantEdgeAI(){
+  const [ticker,setTicker]=useState("AAPL");
+  const [timeframe,setTimeframe]=useState("1D");
+  const [bottomTab,setBottomTab]=useState("signals");
+  const [rightTab,setRightTab]=useState("quant");
+  const [copilotOpen,setCopilotOpen]=useState(false);
+  const [chatMessages,setChatMessages]=useState([
+    {role:"assistant",content:"QuantEdge Copilot online. I have live access to AAPL quant scores, options flow, probability distributions, and risk metrics. What would you like to analyze?"}
+  ]);
+  const [chatInput,setChatInput]=useState("");
+  const [chatLoading,setChatLoading]=useState(false);
+  const [thesis,setThesis]=useState(null);
+  const [thesisLoading,setThesisLoading]=useState(false);
+  const [indOverlay,setIndOverlay]=useState({sma20:true,ema50:true});
+  const [chartRange,setChartRange]=useState(60);
+  const chatEndRef=useRef(null);
+
+  useEffect(()=>{
+    chatEndRef.current?.scrollIntoView({behavior:"smooth"});
+  },[chatMessages,chatLoading]);
+
+  const chartData=useMemo(()=>
+    PRICE_DATA.slice(-chartRange).map(d=>({
+      ...d,
+      sma20:indOverlay.sma20?d.sma20:undefined,
+      ema50:indOverlay.ema50?d.ema50:undefined,
+    }))
+  ,[indOverlay,chartRange]);
+
+  const priceMin=useMemo(()=>Math.min(...chartData.map(d=>d.low))*0.994,[chartData]);
+  const priceMax=useMemo(()=>Math.max(...chartData.map(d=>d.high))*1.006,[chartData]);
+  const volMax=useMemo(()=>Math.max(...chartData.map(d=>d.volume)),[chartData]);
+
+  const COPILOT_SYS=`You are QuantEdge AI's institutional copilot — a precision quantitative research assistant.
+
+CURRENT LIVE DATA — ${ticker}:
+Price: $${LAST.close} | Change: ${CHNG>=0?"+":""}${CHNG} (${CHNG_PCT>=0?"+":""}${CHNG_PCT}%)
+Day Range: $${LAST.low}–$${LAST.high} | Volume: ${fmtVol(LAST.volume)}
+52W Range: $164.08–$214.26 | Market Cap: $2.94T
+
+QUANT MODEL OUTPUT:
+Composite Score: 73/100 — BULLISH
+ ├ Trend:       78/100 (EMA cross, channel intact)
+ ├ Momentum:    68/100 (RSI 64.2, MACD +2.34)
+ ├ Volume:      72/100 (accumulation phase)
+ ├ Volatility:  61/100 (ATR normal, IV rank 28)
+ ├ Options Flow:80/100 (call dominance, GEX +$180M)
+ └ Sentiment:   65/100 (analyst upgrade cycle)
+
+PROBABILITY ENGINE:
+Bullish: 62% | Neutral: 18% | Bearish: 20%
+Expected 30d Move: ±$8.40 | Confidence: 74%
+Market Regime: Trending | IV Rank: 28
+
+TECHNICALS: RSI 64.2 | MACD +2.34 (bullish cross) | Stoch RSI 0.78 | ADX 28.4 | VWAP +0.8% | ATR $3.42 | BB%B 0.72
+
+OPTIONS: Max Pain $190 | PCR 0.82 | Net GEX +$180M | Gamma walls $180/$200 | IV Rank 28
+
+RISK: Stop $183.20 | TP1 $193.50 | TP2 $198.75 | R/R 2.8:1 | Sharpe 1.42 | Sortino 2.18
+
+RULES: Be concise (2–5 sentences). Reference specific data. Professional quant terminology. No direct investment advice. Educational/research only.`;
+
+  const sendChat=useCallback(async(override)=>{
+    const content=(override||chatInput).trim();
+    if(!content||chatLoading) return;
+    setChatInput("");
+    const newHist=[...chatMessages,{role:"user",content}];
+    setChatMessages(newHist);
+    setChatLoading(true);
+    try{
+      const res=await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          model:"claude-sonnet-4-6",max_tokens:1000,
+          system:COPILOT_SYS,
+          messages:newHist.slice(-10).map(m=>({role:m.role,content:m.content}))
+        })
+      });
+      const data=await res.json();
+      const text=data.content?.find(c=>c.type==="text")?.text||"Analysis unavailable.";
+      setChatMessages(prev=>[...prev,{role:"assistant",content:text}]);
+    }catch{
+      setChatMessages(prev=>[...prev,{role:"assistant",content:"Connection error. Please retry."}]);
+    }
+    setChatLoading(false);
+  },[chatInput,chatLoading,chatMessages,COPILOT_SYS]);
+
+  const generateThesis=useCallback(async()=>{
+    setThesisLoading(true); setThesis(null);
+    try{
+      const res=await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          model:"claude-sonnet-4-6",max_tokens:1000,
+          messages:[{role:"user",content:`Institutional quant thesis for AAPL. Data: Price $${LAST.close}, QScore 73/100 Bullish, RSI 64.2, MACD +2.34, Bull 62%, IV Rank 28, GEX +$180M, Max Pain $190, PCR 0.82.
+
+Return ONLY valid JSON (no markdown):
+{"summary":"2-sentence executive summary","bullCase":["point w/ data","point w/ data","point w/ data"],"bearCase":["point w/ data","point w/ data","point w/ data"],"keyLevels":{"support":[183.20,180.00,176.40],"resistance":[193.50,198.75,204.30]},"catalysts":["catalyst 1","catalyst 2","catalyst 3"],"riskFactors":["risk 1","risk 2","risk 3"],"confidence":7.2,"invalidation":183.20,"targetPrice":198.75,"timeHorizon":"4-6 weeks"}`}]
+        })
+      });
+      const data=await res.json();
+      const raw=data.content?.find(c=>c.type==="text")?.text||"";
+      setThesis(JSON.parse(raw.replace(/```json\n?|```\n?/g,"").trim()));
+    }catch{ setThesis({error:true}); }
+    setThesisLoading(false);
+  },[]);
+
+  const priceUp=CHNG>=0;
+  const priceColor=priceUp?T.green:T.red;
+  const sc=s=>s>=61?T.green:s>=41?T.amber:T.red;
+
+  return (
+    <div style={{background:T.bg0,height:"100vh",display:"flex",flexDirection:"column",
+      fontFamily:T.sans,color:T.t1,fontSize:12,overflow:"hidden"}}>
+
+      {/* ── TOP BAR ── */}
+      <div style={{height:46,background:T.bg1,borderBottom:`1px solid ${T.border}`,
+        display:"flex",alignItems:"center",padding:"0 14px",gap:14,flexShrink:0,zIndex:50}}>
+
+        <div style={{fontFamily:T.mono,fontSize:13,fontWeight:700,color:T.cyan,letterSpacing:2,
+          display:"flex",alignItems:"center",gap:6,whiteSpace:"nowrap"}}>
+          <span style={{fontSize:16}}>◈</span>
+          QUANTEDGE<span style={{color:T.t3}}>·</span>AI
+        </div>
+        <div style={{width:1,height:22,background:T.border}}/>
+
+        <div style={{display:"flex",alignItems:"baseline",gap:7}}>
+          <span style={{fontFamily:T.mono,fontSize:13,fontWeight:700,color:T.t1}}>AAPL</span>
+          <span style={{fontFamily:T.mono,fontSize:18,fontWeight:700,color:priceColor,
+            textShadow:`0 0 14px ${priceColor}`}}>${LAST.close.toFixed(2)}</span>
+          <span style={{fontFamily:T.mono,fontSize:11,color:priceColor}}>
+            {priceUp?"+":""}{CHNG} ({priceUp?"+":""}{CHNG_PCT}%)
+          </span>
+          <span style={{fontSize:9,color:T.t3}}>
+            H: <span style={{color:T.green}}>${LAST.high.toFixed(2)}</span>
+            {"  "}L: <span style={{color:T.red}}>${LAST.low.toFixed(2)}</span>
+            {"  "}VOL: <span style={{color:T.t2}}>{fmtVol(LAST.volume)}</span>
+          </span>
+        </div>
+
+        <div style={{flex:1}}/>
+
+        <div style={{display:"flex",gap:2}}>
+          {["5m","15m","1H","4H","1D","1W"].map(tf=>(
+            <button key={tf} onClick={()=>setTimeframe(tf)} className="tbtn" style={{
+              padding:"3px 8px",fontSize:10,fontFamily:T.mono,
+              background:timeframe===tf?T.cyanFade:"transparent",
+              border:`1px solid ${timeframe===tf?T.cyan:T.border}`,
+              color:timeframe===tf?T.cyan:T.t3,borderRadius:2}}>
+              {tf}
+            </button>
+          ))}
+        </div>
+
+        <div style={{display:"flex",gap:2}}>
+          {[30,60,90].map(r=>(
+            <button key={r} onClick={()=>setChartRange(r)} className="tbtn" style={{
+              padding:"3px 7px",fontSize:9,fontFamily:T.mono,
+              background:chartRange===r?T.amberFade:"transparent",
+              border:`1px solid ${chartRange===r?T.amber:T.border}`,
+              color:chartRange===r?T.amber:T.t3,borderRadius:2}}>
+              {r}D
+            </button>
+          ))}
+        </div>
+
+        <div style={{display:"flex",alignItems:"center",gap:5}}>
+          <div style={{width:7,height:7,borderRadius:"50%",background:T.green,
+            boxShadow:`0 0 8px ${T.green}`,animation:"pulse 2s infinite"}}/>
+          <span style={{fontSize:10,color:T.green,fontFamily:T.mono}}>NYSE OPEN</span>
+        </div>
+
+        <button onClick={()=>setCopilotOpen(!copilotOpen)} className="tbtn" style={{
+          padding:"5px 12px",background:copilotOpen?T.purpleFade:"transparent",
+          border:`1px solid ${copilotOpen?T.purple:T.border}`,
+          color:copilotOpen?T.purple:T.t2,fontSize:10,fontFamily:T.mono,borderRadius:2,
+          display:"flex",alignItems:"center",gap:5}}>
+          <span>⚡</span> COPILOT
+        </button>
+      </div>
+
+      {/* ── MAIN GRID ── */}
+      <div style={{display:"grid",gridTemplateColumns:"186px 1fr 304px",flex:1,overflow:"hidden",minHeight:0}}>
+
+        {/* LEFT PANEL */}
+        <div style={{background:T.bg1,borderRight:`1px solid ${T.border}`,
+          display:"flex",flexDirection:"column",overflow:"hidden"}}>
+
+          <SHeader label="Watchlist" right="8 Assets"/>
+          <div style={{overflowY:"auto",maxHeight:242}}>
+            {WATCHLIST.map(w=>(
+              <div key={w.sym} className="hrow" onClick={()=>setTicker(w.sym)}
+                style={{padding:"6px 12px",borderBottom:`1px solid ${T.bg0}`,cursor:"pointer",
+                  background:ticker===w.sym?T.cyanFade:"transparent"}}>
+                <div style={{display:"flex",justifyContent:"space-between"}}>
+                  <span style={{fontFamily:T.mono,fontSize:11,fontWeight:600,
+                    color:ticker===w.sym?T.cyan:T.t1}}>{w.sym}</span>
+                  <span style={{fontFamily:T.mono,fontSize:11,color:w.chng>=0?T.green:T.red}}>
+                    ${w.price.toFixed(2)}
+                  </span>
+                </div>
+                <div style={{display:"flex",justifyContent:"space-between",marginTop:2}}>
+                  <div style={{display:"flex",alignItems:"center",gap:4}}>
+                    <div style={{width:28,height:2,background:T.border,borderRadius:1}}>
+                      <div style={{height:"100%",width:`${w.score}%`,background:sc(w.score),borderRadius:1,opacity:0.85}}/>
+                    </div>
+                    <span style={{fontSize:9,color:sc(w.score),fontFamily:T.mono}}>{w.score}</span>
+                  </div>
+                  <span style={{fontSize:9,fontFamily:T.mono,color:w.chng>=0?T.green:T.red}}>
+                    {w.pct>=0?"+":""}{w.pct?.toFixed(2)}%
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <SHeader label="Market Scanner" right="LIVE"/>
+          <div style={{overflowY:"auto",maxHeight:130}}>
+            {SCANNER.map(s=>(
+              <div key={s.sym} className="hrow" style={{padding:"6px 12px",borderBottom:`1px solid ${T.bg0}`,cursor:"pointer"}}>
+                <div style={{display:"flex",justifyContent:"space-between"}}>
+                  <span style={{fontFamily:T.mono,fontSize:11,color:T.t1}}>{s.sym}</span>
+                  <span style={{fontFamily:T.mono,fontSize:11,color:s.move.startsWith("+")?T.green:T.red}}>{s.move}</span>
+                </div>
+                <div style={{fontSize:9,color:T.t3,marginTop:2}}>{s.tag}</div>
+              </div>
+            ))}
+          </div>
+
+          <SHeader label="Sentiment" right={`${SENTIMENT.overall}/100`}/>
+          <div style={{padding:"10px 12px",flex:1,overflowY:"auto"}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:10}}>
+              <div>
+                <div style={{fontSize:8,color:T.t3,letterSpacing:1}}>OVERALL</div>
+                <div style={{fontFamily:T.mono,fontSize:20,fontWeight:700,color:sc(SENTIMENT.overall),
+                  textShadow:`0 0 8px ${sc(SENTIMENT.overall)}`}}>{SENTIMENT.overall}</div>
+              </div>
+              <div>
+                <div style={{fontSize:8,color:T.t3,letterSpacing:1}}>FEAR/GREED</div>
+                <div style={{fontFamily:T.mono,fontSize:20,fontWeight:700,color:T.amber}}>{SENTIMENT.fearGreed}</div>
+              </div>
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:8,color:T.t3,letterSpacing:1}}>INST.</div>
+                <div style={{fontFamily:T.mono,fontSize:9,color:T.green,marginTop:4,fontWeight:700}}>{SENTIMENT.instSentiment}</div>
+              </div>
+            </div>
+            {SENTIMENT.breakdown.map(b=>(
+              <div key={b.src} style={{marginBottom:5}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:2}}>
+                  <span style={{fontSize:9,color:T.t3}}>{b.src}</span>
+                  <span style={{fontSize:9,fontFamily:T.mono,color:sc(b.score)}}>{b.score}</span>
+                </div>
+                <div style={{height:2,background:T.border,borderRadius:1}}>
+                  <div style={{height:"100%",width:`${b.score}%`,background:sc(b.score),borderRadius:1,opacity:0.7}}/>
+                </div>
+              </div>
+            ))}
+            <div style={{marginTop:14,padding:"8px",background:T.bg0,border:`1px solid ${T.border}`,
+              borderRadius:2,fontSize:8,color:T.t3,lineHeight:1.6}}>
+              ⚠ QuantEdge AI provides probabilistic analysis for educational and research purposes only. Not investment advice.
+            </div>
+          </div>
+        </div>
+
+        {/* CENTER PANEL */}
+        <div style={{display:"flex",flexDirection:"column",overflow:"hidden",background:T.bg0}}>
+
+          <div style={{padding:"6px 12px",background:T.bg1,borderBottom:`1px solid ${T.border}`,
+            display:"flex",alignItems:"center",gap:10,flexShrink:0}}>
+            <span style={{fontFamily:T.mono,fontSize:10,color:T.t3}}>
+              {ticker} · {timeframe} · PRICE CHART
+            </span>
+            <div style={{flex:1}}/>
+            {[{key:"sma20",label:"SMA20",color:T.t2},{key:"ema50",label:"EMA50",color:T.amber}].map(ind=>(
+              <button key={ind.key} onClick={()=>setIndOverlay(p=>({...p,[ind.key]:!p[ind.key]}))}
+                className="tbtn" style={{
+                  padding:"2px 8px",fontSize:9,fontFamily:T.mono,borderRadius:2,
+                  background:indOverlay[ind.key]?`${ind.color}18`:"transparent",
+                  border:`1px solid ${indOverlay[ind.key]?ind.color:T.border}`,
+                  color:indOverlay[ind.key]?ind.color:T.t3}}>
+                {ind.label}
+              </button>
+            ))}
+            <span style={{fontSize:9,color:T.t3}}>
+              O:<span style={{color:T.t2}}> ${LAST.open}</span>{"  "}
+              H:<span style={{color:T.green}}> ${LAST.high}</span>{"  "}
+              L:<span style={{color:T.red}}> ${LAST.low}</span>
+            </span>
+          </div>
+
+          <div style={{flex:1,minHeight:0,display:"flex",flexDirection:"column"}}>
+            <div style={{flex:1,minHeight:0}}>
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={chartData} margin={{top:8,right:52,left:0,bottom:0}}>
+                  <defs>
+                    <linearGradient id="pGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={T.cyan} stopOpacity={0.2}/>
+                      <stop offset="100%" stopColor={T.cyan} stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="1 4" stroke={T.bg2} vertical={false}/>
+                  <XAxis dataKey="date" tick={{fill:T.t3,fontSize:9,fontFamily:"JetBrains Mono,monospace"}}
+                    tickLine={false} axisLine={false} interval={Math.floor(chartData.length/7)}/>
+                  <YAxis yAxisId="price" domain={[priceMin,priceMax]} orientation="right"
+                    tick={{fill:T.t3,fontSize:9,fontFamily:"JetBrains Mono,monospace"}} tickLine={false}
+                    axisLine={false} tickFormatter={v=>`$${v.toFixed(0)}`} width={50}/>
+                  <YAxis yAxisId="vol" domain={[0,volMax*5]} hide/>
+                  <Tooltip content={<ChartTip/>}/>
+                  <Bar yAxisId="vol" dataKey="volume" isAnimationActive={false}>
+                    {chartData.map((e,i)=>(
+                      <Cell key={i} fill={e.close>=e.open?T.greenDim:T.redDim} opacity={0.9}/>
+                    ))}
+                  </Bar>
+                  <Area yAxisId="price" dataKey="close" fill="url(#pGrad)" stroke={T.cyan}
+                    strokeWidth={1.5} dot={false} name="Price" isAnimationActive={false}/>
+                  {indOverlay.ema50&&<Line yAxisId="price" dataKey="ema50" stroke={T.amber}
+                    strokeWidth={1.2} dot={false} name="EMA50" strokeDasharray="5 3" isAnimationActive={false}/>}
+                  {indOverlay.sma20&&<Line yAxisId="price" dataKey="sma20" stroke={T.t2}
+                    strokeWidth={1} dot={false} name="SMA20" strokeDasharray="2 4" isAnimationActive={false}/>}
+                  <ReferenceLine yAxisId="price" y={LAST.close} stroke={priceColor} strokeDasharray="3 3" strokeWidth={0.8}/>
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Bottom tabs */}
+          <div style={{background:T.bg1,borderTop:`1px solid ${T.border}`,flexShrink:0}}>
+            <div style={{display:"flex",padding:"0 8px",borderBottom:`1px solid ${T.border}`}}>
+              {[{k:"signals",l:"SIGNALS"},{k:"options",l:"OPTIONS FLOW"},{k:"risk",l:"RISK METRICS"},{k:"thesis",l:"AI THESIS"}].map(t=>(
+                <button key={t.k} onClick={()=>setBottomTab(t.k)} className="tbtn" style={{
+                  padding:"7px 12px",fontSize:10,letterSpacing:0.5,
+                  color:bottomTab===t.k?T.t1:T.t3,
+                  borderBottom:bottomTab===t.k?`2px solid ${T.cyan}`:"2px solid transparent",
+                  marginBottom:"-1px"}}>
+                  {t.l}
+                </button>
+              ))}
+            </div>
+
+            <div style={{padding:"10px 14px",height:172,overflowY:"auto"}}>
+
+              {bottomTab==="signals"&&SIGNALS.map((sig,i)=>(
+                <div key={i} style={{display:"flex",alignItems:"flex-start",marginBottom:9}}>
+                  <div style={{width:6,height:6,borderRadius:"50%",marginTop:3,marginRight:8,flexShrink:0,
+                    background:sig.type==="bull"?T.green:sig.type==="bear"?T.red:T.amber,
+                    boxShadow:`0 0 6px ${sig.type==="bull"?T.green:sig.type==="bear"?T.red:T.amber}`}}/>
+                  <div>
+                    <span style={{fontFamily:T.mono,fontSize:9,color:T.t3,marginRight:8}}>{sig.time}</span>
+                    <span style={{fontSize:10,color:T.t1}}>{sig.text}</span>
+                  </div>
+                </div>
+              ))}
+
+              {bottomTab==="options"&&(
+                <table style={{width:"100%",borderCollapse:"collapse"}}>
+                  <thead><tr>
+                    {["Strike","Type","OI","Volume","IV","Delta","GEX","Tag"].map(h=>(
+                      <th key={h} style={{fontSize:8,color:T.t3,textAlign:"left",padding:"2px 6px",
+                        borderBottom:`1px solid ${T.border}`,fontWeight:500,letterSpacing:1.5}}>{h}</th>
+                    ))}
+                  </tr></thead>
+                  <tbody>
+                    {OPTIONS_DATA.map((row,i)=>(
+                      <tr key={i} className="hrow" style={{borderBottom:`1px solid ${T.bg2}`}}>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",color:T.t1}}>${row.strike}</td>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",
+                          color:row.type==="Call"?T.green:T.red}}>{row.type}</td>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",color:T.t2}}>{row.oi}</td>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",color:T.t2}}>{row.vol}</td>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",color:T.amber}}>{row.iv}</td>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",
+                          color:row.delta>0?T.green:T.red}}>{row.delta>0?"+":""}{row.delta}</td>
+                        <td style={{fontFamily:T.mono,fontSize:10,padding:"4px 6px",
+                          color:row.gex.startsWith("+")?T.green:T.red}}>{row.gex}</td>
+                        <td style={{fontSize:9,padding:"4px 6px",color:T.purple}}>{row.tag}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {bottomTab==="risk"&&(
+                <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:6}}>
+                  {Object.entries(RISK_DATA).map(([k,v])=>(
+                    <div key={k} style={{background:T.bg2,padding:"6px 8px",borderRadius:2,border:`1px solid ${T.border}`}}>
+                      <div style={{fontSize:8,color:T.t3,letterSpacing:1,marginBottom:2}}>{k.toUpperCase()}</div>
+                      <div style={{fontFamily:T.mono,fontSize:12,fontWeight:600,color:T.t1}}>{v}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {bottomTab==="thesis"&&(
+                <div>
+                  {!thesis&&!thesisLoading&&(
+                    <div style={{display:"flex",flexDirection:"column",alignItems:"center",
+                      justifyContent:"center",height:130,gap:10}}>
+                      <div style={{fontSize:11,color:T.t2}}>
+                        Generate an AI-powered institutional trade thesis for <span style={{color:T.cyan,fontFamily:T.mono}}>AAPL</span>
+                      </div>
+                      <button onClick={generateThesis} style={{
+                        padding:"7px 20px",background:T.cyanFade,border:`1px solid ${T.cyan}`,
+                        color:T.cyan,fontSize:11,fontFamily:T.mono,cursor:"pointer",borderRadius:2,letterSpacing:1}}>
+                        ⚡ GENERATE THESIS
+                      </button>
+                    </div>
+                  )}
+                  {thesisLoading&&(
+                    <div style={{display:"flex",alignItems:"center",justifyContent:"center",height:130,gap:8}}>
+                      {[0,1,2].map(i=>(
+                        <div key={i} style={{width:7,height:7,borderRadius:"50%",background:T.cyan,
+                          animation:`dotBounce 1.2s ${i*0.2}s infinite`}}/>
+                      ))}
+                      <span style={{color:T.t2,fontSize:11,fontFamily:T.mono,marginLeft:6}}>Analyzing market structure...</span>
+                    </div>
+                  )}
+                  {thesis&&!thesis.error&&(
+                    <div style={{animation:"slideUp 0.4s ease"}}>
+                      <p style={{fontSize:10,color:T.t1,lineHeight:1.65,marginBottom:8,
+                        padding:"6px 10px",background:T.bg2,borderLeft:`2px solid ${T.cyan}`,borderRadius:"0 2px 2px 0"}}>
+                        {thesis.summary}
+                      </p>
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+                        <div>
+                          <div style={{fontSize:8,color:T.green,letterSpacing:1.5,marginBottom:4,fontWeight:600}}>▲ BULL CASE</div>
+                          {thesis.bullCase?.slice(0,3).map((p,i)=>(
+                            <div key={i} style={{fontSize:9,color:T.t2,marginBottom:3,lineHeight:1.4}}>
+                              <span style={{color:T.green}}>· </span>{p}
+                            </div>
+                          ))}
+                        </div>
+                        <div>
+                          <div style={{fontSize:8,color:T.red,letterSpacing:1.5,marginBottom:4,fontWeight:600}}>▼ BEAR CASE</div>
+                          {thesis.bearCase?.slice(0,3).map((p,i)=>(
+                            <div key={i} style={{fontSize:9,color:T.t2,marginBottom:3,lineHeight:1.4}}>
+                              <span style={{color:T.red}}>· </span>{p}
+                            </div>
+                          ))}
+                        </div>
+                        <div>
+                          <div style={{fontSize:8,color:T.amber,letterSpacing:1.5,marginBottom:4,fontWeight:600}}>⚡ CATALYSTS</div>
+                          {thesis.catalysts?.slice(0,3).map((p,i)=>(
+                            <div key={i} style={{fontSize:9,color:T.t2,marginBottom:3,lineHeight:1.4}}>
+                              <span style={{color:T.amber}}>· </span>{p}
+                            </div>
+                          ))}
+                          <div style={{marginTop:6,display:"flex",gap:8,flexWrap:"wrap"}}>
+                            <span style={{fontSize:8,color:T.t3}}>CONF: <span style={{color:T.amber,fontFamily:T.mono}}>{thesis.confidence}/10</span></span>
+                            <span style={{fontSize:8,color:T.t3}}>INV: <span style={{color:T.red,fontFamily:T.mono}}>${thesis.invalidation}</span></span>
+                            <span style={{fontSize:8,color:T.t3}}>TGT: <span style={{color:T.green,fontFamily:T.mono}}>${thesis.targetPrice}</span></span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {thesis?.error&&(
+                    <div style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:100,gap:8}}>
+                      <p style={{color:T.red,fontSize:11}}>Thesis generation failed. Please retry.</p>
+                      <button onClick={generateThesis} style={{padding:"5px 14px",background:"transparent",
+                        border:`1px solid ${T.red}`,color:T.red,fontSize:10,cursor:"pointer",fontFamily:T.mono,borderRadius:2}}>
+                        RETRY
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT PANEL */}
+        <div style={{background:T.bg1,borderLeft:`1px solid ${T.border}`,
+          display:"flex",flexDirection:"column",overflow:"hidden"}}>
+
+          <div style={{display:"flex",borderBottom:`1px solid ${T.border}`,padding:"0 4px",flexShrink:0}}>
+            {[{k:"quant",l:"QUANT"},{k:"prob",l:"PROB"},{k:"indicators",l:"TECH"}].map(t=>(
+              <button key={t.k} onClick={()=>setRightTab(t.k)} className="tbtn" style={{
+                padding:"7px 10px",fontSize:9,letterSpacing:0.8,
+                color:rightTab===t.k?T.t1:T.t3,
+                borderBottom:rightTab===t.k?`2px solid ${T.cyan}`:"2px solid transparent",
+                marginBottom:"-1px"}}>
+                {t.l}
+              </button>
+            ))}
+          </div>
+
+          <div style={{flex:1,overflowY:"auto"}}>
+
+            {rightTab==="quant"&&(
+              <div>
+                <div style={{display:"flex",justifyContent:"center",padding:"14px 0 6px"}}>
+                  <QGauge score={73}/>
+                </div>
+                <div style={{padding:"0 14px 14px"}}>
+                  <div style={{fontSize:8,color:T.t3,letterSpacing:2,marginBottom:10,textAlign:"center"}}>SCORE BREAKDOWN</div>
+                  {SCORE_BREAKDOWN.map(sb=>(
+                    <div key={sb.factor} style={{marginBottom:7}}>
+                      <div style={{display:"flex",justifyContent:"space-between",marginBottom:2}}>
+                        <span style={{fontSize:9,color:T.t2,display:"flex",alignItems:"center",gap:4}}>
+                          <span>{sb.emoji}</span><span>{sb.factor}</span>
+                          <span style={{color:T.t3}}>({sb.weight}%)</span>
+                        </span>
+                        <span style={{fontFamily:T.mono,fontSize:9,fontWeight:600,color:sc(sb.score)}}>{sb.score}</span>
+                      </div>
+                      <div style={{height:3,background:T.border,borderRadius:2,overflow:"hidden"}}>
+                        <div style={{height:"100%",width:`${sb.score}%`,background:sc(sb.score),
+                          borderRadius:2,boxShadow:`0 0 4px ${sc(sb.score)}`}}/>
+                      </div>
+                    </div>
+                  ))}
+                  <div style={{marginTop:14,display:"grid",gridTemplateColumns:"1fr 1fr",gap:5}}>
+                    {[
+                      {l:"ATH Distance",v:"-11.8%",c:T.t1},
+                      {l:"Avg Daily Vol",v:"58.3M",c:T.t1},
+                      {l:"Beta (1Y)",v:"1.24",c:T.amber},
+                      {l:"Short Float",v:"0.71%",c:T.green},
+                      {l:"IV Rank",v:"28",c:T.amber},
+                      {l:"IV %ile",v:"34th",c:T.amber},
+                    ].map(m=>(
+                      <div key={m.l} style={{background:T.bg2,padding:"5px 8px",borderRadius:2,border:`1px solid ${T.border}`}}>
+                        <div style={{fontSize:8,color:T.t3,letterSpacing:1}}>{m.l.toUpperCase()}</div>
+                        <div style={{fontFamily:T.mono,fontSize:11,color:m.c,marginTop:2}}>{m.v}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {rightTab==="prob"&&(
+              <div style={{padding:"12px 14px"}}>
+                <div style={{fontSize:8,color:T.t3,letterSpacing:2,marginBottom:12}}>PROBABILITY ENGINE</div>
+                <ProbBar label="BULLISH SCENARIO" pct={62} color={T.green}/>
+                <ProbBar label="NEUTRAL / SIDEWAYS" pct={18} color={T.amber}/>
+                <ProbBar label="BEARISH SCENARIO" pct={20} color={T.red}/>
+                <div style={{marginTop:12,padding:"10px",background:T.bg2,borderRadius:2,border:`1px solid ${T.border}`}}>
+                  <div style={{fontSize:8,color:T.t3,letterSpacing:2,marginBottom:8}}>EXPECTED MOVE (30D)</div>
+                  <div style={{fontFamily:T.mono,fontSize:22,fontWeight:700,color:T.cyan,marginBottom:2,
+                    textShadow:`0 0 10px ${T.cyan}`}}>±$8.40</div>
+                  <div style={{fontSize:9,color:T.t3}}>
+                    <span style={{color:T.green}}>${(LAST.close+8.4).toFixed(2)}</span>
+                    {" — "}
+                    <span style={{color:T.red}}>${(LAST.close-8.4).toFixed(2)}</span>
+                    {" 68% CI"}
+                  </div>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:5,marginTop:10}}>
+                  {[
+                    {l:"Confidence",v:"74%",c:T.cyan},
+                    {l:"Regime",v:"Trending",c:T.green},
+                    {l:"Max Adverse",v:"-$12.80",c:T.red},
+                    {l:"Max Favorable",v:"+$18.40",c:T.green},
+                    {l:"Bayesian Signal",v:"Bullish",c:T.green},
+                    {l:"Hist. Analog",v:"Oct 2023",c:T.t2},
+                  ].map(m=>(
+                    <div key={m.l} style={{background:T.bg2,padding:"6px 8px",borderRadius:2,border:`1px solid ${T.border}`}}>
+                      <div style={{fontSize:8,color:T.t3,letterSpacing:1}}>{m.l.toUpperCase()}</div>
+                      <div style={{fontFamily:T.mono,fontSize:11,color:m.c,marginTop:2}}>{m.v}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{marginTop:12}}>
+                  <div style={{fontSize:8,color:T.t3,letterSpacing:2,marginBottom:8}}>MONTE CARLO PATHS (1K SIMS)</div>
+                  <ResponsiveContainer width="100%" height={90}>
+                    <ComposedChart data={[
+                      {d:"D1", p50:LAST.close,p75:LAST.close+2,p25:LAST.close-2},
+                      {d:"D7", p50:LAST.close+2.1,p75:LAST.close+5.8,p25:LAST.close-2.4},
+                      {d:"D14",p50:LAST.close+3.8,p75:LAST.close+8.2,p25:LAST.close-4.1},
+                      {d:"D21",p50:LAST.close+4.2,p75:LAST.close+10.1,p25:LAST.close-5.8},
+                      {d:"D30",p50:LAST.close+4.8,p75:LAST.close+12.4,p25:LAST.close-7.2},
+                    ]} margin={{top:4,right:4,left:-20,bottom:0}}>
+                      <XAxis dataKey="d" tick={{fill:T.t3,fontSize:8}} tickLine={false} axisLine={false}/>
+                      <YAxis tick={{fill:T.t3,fontSize:8}} tickLine={false} axisLine={false}
+                        tickFormatter={v=>`$${v.toFixed(0)}`}/>
+                      <Line dataKey="p75" stroke={T.green} strokeWidth={1} dot={false} strokeDasharray="3 2"/>
+                      <Line dataKey="p50" stroke={T.cyan} strokeWidth={1.5} dot={false}/>
+                      <Line dataKey="p25" stroke={T.red} strokeWidth={1} dot={false} strokeDasharray="3 2"/>
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
+            {rightTab==="indicators"&&(
+              <div style={{padding:"10px 14px"}}>
+                <div style={{fontSize:8,color:T.t3,letterSpacing:2,marginBottom:10}}>INDICATOR MATRIX</div>
+                {INDICATORS.map(ind=>(
+                  <div key={ind.name} style={{display:"flex",alignItems:"center",
+                    padding:"5px 0",borderBottom:`1px solid ${T.bg0}`}}>
+                    <span style={{fontSize:9,color:T.t2,width:70,flexShrink:0,fontFamily:T.mono}}>{ind.name}</span>
+                    <div style={{flex:1,margin:"0 8px",height:3,background:T.border,borderRadius:2,overflow:"hidden"}}>
+                      <div style={{height:"100%",width:`${ind.str}%`,borderRadius:2,
+                        background:ind.sig==="bull"?T.green:ind.sig==="bear"?T.red:T.amber,
+                        boxShadow:`0 0 4px ${ind.sig==="bull"?T.green:ind.sig==="bear"?T.red:T.amber}`}}/>
+                    </div>
+                    <span style={{fontFamily:T.mono,fontSize:10,width:48,textAlign:"right",
+                      color:ind.sig==="bull"?T.green:ind.sig==="bear"?T.red:T.amber}}>{ind.value}</span>
+                  </div>
+                ))}
+                <div style={{marginTop:12,padding:"8px 10px",background:T.bg2,borderRadius:2,border:`1px solid ${T.border}`}}>
+                  <div style={{fontSize:8,color:T.t3,letterSpacing:2,marginBottom:6}}>ICHIMOKU CLOUD</div>
+                  {[
+                    {l:"Tenkan-sen",v:"$188.40",s:"bull"},
+                    {l:"Kijun-sen",v:"$185.80",s:"bull"},
+                    {l:"Kumo Upper",v:"$186.20",s:"bull"},
+                    {l:"Kumo Lower",v:"$182.10",s:"bull"},
+                    {l:"Chikou Span",v:"Above Price",s:"bull"},
+                  ].map(r=>(
+                    <div key={r.l} style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
+                      <span style={{fontSize:9,color:T.t3}}>{r.l}</span>
+                      <span style={{fontSize:9,fontFamily:T.mono,color:r.s==="bull"?T.green:T.red}}>{r.v}</span>
+                    </div>
+                  ))}
+                  <div style={{marginTop:6,fontSize:9,color:T.green,
+                    padding:"3px 6px",background:T.greenFade,borderRadius:2,textAlign:"center"}}>
+                    Price trading ABOVE cloud — Bullish structure
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ── COPILOT PANEL ── */}
+      {copilotOpen&&(
+        <div style={{
+          position:"fixed",bottom:0,right:0,width:374,height:500,
+          background:`${T.bg2}F4`,border:`1px solid ${T.borderHi}`,
+          borderRadius:"8px 0 0 0",display:"flex",flexDirection:"column",zIndex:200,
+          boxShadow:`0 -8px 60px rgba(0,0,0,0.7),0 0 0 1px ${T.purple}22`,
+          backdropFilter:"blur(12px)"}}>
+
+          <div style={{padding:"10px 14px",borderBottom:`1px solid ${T.border}`,
+            display:"flex",justifyContent:"space-between",alignItems:"center",flexShrink:0}}>
+            <div>
+              <div style={{fontFamily:T.mono,fontSize:11,color:T.purple,display:"flex",alignItems:"center",gap:6}}>
+                <div style={{width:6,height:6,borderRadius:"50%",background:T.purple,
+                  boxShadow:`0 0 8px ${T.purple}`,animation:"pulse 2s infinite"}}/>
+                QUANTEDGE COPILOT
+              </div>
+              <div style={{fontSize:9,color:T.t3,marginTop:2}}>Contextual AI · {ticker} · Powered by Claude</div>
+            </div>
+            <button onClick={()=>setCopilotOpen(false)} className="tbtn"
+              style={{color:T.t3,fontSize:20,lineHeight:1,padding:"0 4px"}}>×</button>
+          </div>
+
+          <div style={{flex:1,overflowY:"auto",padding:"12px 14px",display:"flex",flexDirection:"column",gap:10}}>
+            {chatMessages.map((msg,i)=>(
+              <div key={i} style={{display:"flex",flexDirection:msg.role==="user"?"row-reverse":"row",
+                gap:8,animation:"slideUp 0.3s ease"}}>
+                <div style={{width:24,height:24,borderRadius:"50%",flexShrink:0,
+                  display:"flex",alignItems:"center",justifyContent:"center",
+                  fontSize:11,fontWeight:700,fontFamily:T.mono,
+                  background:msg.role==="user"?T.bg3:T.purpleFade,
+                  border:`1px solid ${msg.role==="user"?T.border:T.purple+"40"}`,
+                  color:msg.role==="user"?T.t2:T.purple}}>
+                  {msg.role==="user"?"U":"⚡"}
+                </div>
+                <div style={{maxWidth:"84%",padding:"8px 10px",borderRadius:4,
+                  background:msg.role==="user"?T.bg3:`${T.purple}10`,
+                  border:`1px solid ${msg.role==="user"?T.border:T.purple+"28"}`,
+                  fontSize:11,color:T.t1,lineHeight:1.65}}>
+                  {msg.content}
+                </div>
+              </div>
+            ))}
+            {chatLoading&&(
+              <div style={{display:"flex",gap:5,padding:"6px 0 6px 32px"}}>
+                {[0,1,2].map(i=>(
+                  <div key={i} style={{width:6,height:6,borderRadius:"50%",background:T.purple,
+                    animation:`dotBounce 1.2s ${i*0.2}s infinite`}}/>
+                ))}
+              </div>
+            )}
+            <div ref={chatEndRef}/>
+          </div>
+
+          <div style={{padding:"6px 14px",display:"flex",gap:4,flexWrap:"wrap",borderTop:`1px solid ${T.border}`}}>
+            {["Why bullish?","Options thesis","Key support levels","Biggest risks"].map(q=>(
+              <button key={q} onClick={()=>sendChat(q)} className="tbtn" style={{
+                fontSize:9,padding:"3px 8px",background:"transparent",
+                border:`1px solid ${T.border}`,color:T.t3,fontFamily:T.mono,borderRadius:2}}>
+                {q}
+              </button>
+            ))}
+          </div>
+
+          <div style={{padding:"8px 14px 12px",borderTop:`1px solid ${T.border}`,
+            display:"flex",gap:6,flexShrink:0}}>
+            <input value={chatInput} onChange={e=>setChatInput(e.target.value)}
+              onKeyDown={e=>e.key==="Enter"&&sendChat()}
+              placeholder="Ask about this setup, risk, options..."
+              style={{flex:1,background:T.bg1,border:`1px solid ${T.border}`,color:T.t1,
+                padding:"7px 10px",fontSize:11,fontFamily:T.sans,borderRadius:2}}/>
+            <button onClick={()=>sendChat()} disabled={chatLoading} className="tbtn" style={{
+              background:chatLoading?T.bg3:T.purple,color:"#fff",
+              padding:"7px 14px",fontSize:12,borderRadius:2,
+              opacity:chatLoading?0.5:1,cursor:chatLoading?"default":"pointer"}}>
+              →
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<QuantEdgeAI/>);
+</script>
+</body>
+</html>
